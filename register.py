@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Register "Meet New People" (random-chat) as a public service on Usion.
+Register "Meet New People" as a public service on Usion.
 
 This mirrors microservices/video-editor/register.py. It upserts a document into
 the `services` collection and sets `is_published: True` so the service appears in
@@ -24,7 +24,7 @@ import asyncio
 import sys
 from datetime import datetime, timezone
 
-SERVICE_ID = "random-chat"
+SERVICE_ID = "meet-new-people-5332ad3c"
 SERVICE_NAME = "Meet New People"
 SERVICE_DESCRIPTION = (
     "Random video chat with strangers nearby. Pick your gender and a search "
@@ -32,8 +32,8 @@ SERVICE_DESCRIPTION = (
     "open a private chat automatically. Once per day you can bring your last "
     "match back for a small fee if you change your mind."
 )
-# Placeholder image — pass --image-url to override at invocation time.
-SERVICE_IMAGE = "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=512&q=80"
+# Versioned production artwork; source: backend/static/seed-assets/meet-new-people.
+SERVICE_IMAGE = "https://mongolgpt-messenger.s3.ap-southeast-1.amazonaws.com/services/icons/meet-new-people-5332ad3c/cf6b816745b092a63b1f2661.webp"
 SERVICE_TAGS = ["social", "chat", "video", "realtime", "iframe"]
 IFRAME_URL = "https://random-chat-production-31c3.up.railway.app"
 # Per-action pricing (Please-go-back button) is charged inside the iframe via

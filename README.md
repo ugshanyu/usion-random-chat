@@ -38,6 +38,8 @@ per-connection credentials) or static `TURN_USERNAME`/`TURN_CREDENTIAL`.
 
 See `.env.example`. Required for production: `REDIS_URL` (shared, `rediss://`
 for TLS), `BACKEND_URL`, `TURN_URLS` + a TURN auth secret/credential.
+The production registry identity is `meet-new-people-5332ad3c`; `SERVICE_ID`
+must use that exact value so iframe-scoped token verification succeeds.
 
 ## Tests
 

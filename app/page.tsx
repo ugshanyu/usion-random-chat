@@ -8,7 +8,8 @@ type ChatState =
   | "searching"
   | "connected"
   | "partner_left"
-  | "location_denied";
+  | "location_denied"
+  | "connection_error";
 type Gender = "male" | "female";
 
 type PartnerInfo = {
@@ -64,6 +65,7 @@ export default function RandomChatPage() {
   const [goBackPending, setGoBackPending] = useState(false);
   const [goBackReserved, setGoBackReserved] = useState(false);
   const [goBackError, setGoBackError] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   const usionUserIdRef = useRef<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -82,6 +84,7 @@ export default function RandomChatPage() {
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const connectionTimerRef = useRef<NodeJS.Timeout | null>(null);
   const mountedRef = useRef(true);
   const roleRef = useRef<"caller" | "callee" | null>(null);
   const iceCandidateBuffer = useRef<RTCIceCandidateInit[]>([]);
@@ -284,6 +287,10 @@ export default function RandomChatPage() {
   }
 
   function closePeerConnection() {
+    if (connectionTimerRef.current) {
+      clearTimeout(connectionTimerRef.current);
+      connectionTimerRef.current = null;
+    }
     if (pcRef.current) {
       pcRef.current.close();
       pcRef.current = null;
@@ -305,9 +312,23 @@ export default function RandomChatPage() {
     closePeerConnection();
     stopLocalStream();
     if (wsRef.current) {
-      wsRef.current.close();
+      const ws = wsRef.current as WebSocket & { intentionalClose?: boolean };
       wsRef.current = null;
+      ws.intentionalClose = true;
+      ws.close();
     }
+    wsOpenRef.current = false;
+    authedRef.current = false;
+  }
+
+  function failConnection(message: string) {
+    if (!mountedRef.current) return;
+    setConnectionError(message);
+    wsSend("leave");
+    cleanup();
+    setPartner(null);
+    resetLikeState();
+    setState("connection_error");
   }
 
   function resetLikeState() {
@@ -370,6 +391,11 @@ export default function RandomChatPage() {
     const iceServers = iceServersRef.current.length ? iceServersRef.current : ICE_SERVERS_FALLBACK;
     const pc = new RTCPeerConnection({ iceServers });
     pcRef.current = pc;
+    connectionTimerRef.current = setTimeout(() => {
+      if (pcRef.current === pc && pc.connectionState !== "connected") {
+        failConnection("Video could not connect. Check your network and try again.");
+      }
+    }, 20_000);
 
     pc.onicecandidate = (event) => {
       if (event.candidate) {
@@ -385,7 +411,13 @@ export default function RandomChatPage() {
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected" && mountedRef.current) {
+        if (connectionTimerRef.current) {
+          clearTimeout(connectionTimerRef.current);
+          connectionTimerRef.current = null;
+        }
         setState("connected");
+      } else if (pc.connectionState === "failed") {
+        failConnection("Video could not connect. Check your network and try again.");
       }
     };
 
@@ -394,10 +426,8 @@ export default function RandomChatPage() {
 
   async function handleOffer(offer: RTCSessionDescriptionInit) {
     const pc = createPeerConnection();
-    try {
-      const stream = await getLocalStream();
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-    } catch {}
+    const stream = await getLocalStream();
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
     await pc.setRemoteDescription(new RTCSessionDescription(offer));
     for (const candidate of iceCandidateBuffer.current) {
@@ -435,8 +465,10 @@ export default function RandomChatPage() {
     authSentRef.current = false;
     authedRef.current = false;
     wantJoinRef.current = true;
+    setConnectionError(null);
 
-    const ws = new WebSocket(`${getWsUrl()}/ws`);
+    const ws = new WebSocket(`${getWsUrl()}/ws`) as WebSocket & { intentionalClose?: boolean };
+    ws.intentionalClose = false;
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -468,8 +500,11 @@ export default function RandomChatPage() {
 
         case "auth_error":
           console.error("[auth] rejected:", data.reason);
-          cleanup();
-          if (mountedRef.current) setState("idle");
+          failConnection(
+            data.reason === "invalid_token"
+              ? "Your session could not be verified. Close and reopen this app."
+              : "The connection timed out. Please try again."
+          );
           break;
 
         case "queued":
@@ -495,20 +530,27 @@ export default function RandomChatPage() {
               try {
                 const stream = await getLocalStream();
                 stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-              } catch {}
+              } catch {
+                failConnection("Camera and microphone access are required for video chat.");
+                break;
+              }
               const offer = await pc.createOffer();
               await pc.setLocalDescription(offer);
               wsSend("offer", { payload: offer });
-            } catch {}
+            } catch {
+              failConnection("Video could not start. Please try again.");
+            }
           }
           break;
 
         case "offer":
-          try { await handleOffer(data.payload); } catch {}
+          try { await handleOffer(data.payload); }
+          catch { failConnection("Camera and microphone access are required for video chat."); }
           break;
 
         case "answer":
-          try { await handleAnswer(data.payload); } catch {}
+          try { await handleAnswer(data.payload); }
+          catch { failConnection("Video could not connect. Please try again."); }
           break;
 
         case "ice_candidate":
@@ -603,11 +645,11 @@ export default function RandomChatPage() {
     };
 
     ws.onclose = () => {
-      if (mountedRef.current && state !== "idle" && state !== "gender_select") {
-        closePeerConnection();
-        setPartner(null);
-        resetLikeState();
-        setState("idle");
+      if (wsRef.current === ws) wsRef.current = null;
+      wsOpenRef.current = false;
+      authedRef.current = false;
+      if (!ws.intentionalClose && mountedRef.current) {
+        failConnection("The connection was interrupted. Please try again.");
       }
     };
 
@@ -629,6 +671,17 @@ export default function RandomChatPage() {
       setState("location_denied");
       return;
     }
+    setConnectionError(null);
+    setState("searching");
+    connectWebSocket();
+  }
+
+  function handleRetryConnection() {
+    if (!genderRef.current || !locationRef.current) {
+      setState("gender_select");
+      return;
+    }
+    setConnectionError(null);
     setState("searching");
     connectWebSocket();
   }
@@ -895,6 +948,28 @@ export default function RandomChatPage() {
           <div style={styles.leftButtons}>
             <button onClick={handleRetryLocation} style={styles.startButton}>
               Allow location
+            </button>
+            <button onClick={() => setState("idle")} style={styles.cancelButton}>
+              Back
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Connection Error ─── */}
+      {state === "connection_error" && (
+        <div style={styles.centerContent}>
+          <div style={styles.logo}>
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M12 9v4M12 17h.01" />
+              <path d="M10.3 3.5 2.7 17a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 3.5a2 2 0 0 0-3.4 0Z" />
+            </svg>
+          </div>
+          <h2 style={styles.title}>Connection problem</h2>
+          <p style={styles.subtitle}>{connectionError || "Could not connect. Please try again."}</p>
+          <div style={styles.leftButtons}>
+            <button onClick={handleRetryConnection} style={styles.startButton}>
+              Try again
             </button>
             <button onClick={() => setState("idle")} style={styles.cancelButton}>
               Back

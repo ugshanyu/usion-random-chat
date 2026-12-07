@@ -9,10 +9,12 @@
  * same code path.
  */
 import { createServer } from "http";
-import { parse } from "url";
 import next from "next";
 
 import { startMatchmaking, attachWebSocket } from "./lib/ws.js";
+import { redis } from "./lib/redis.js";
+import { BACKEND_URL, SERVICE_ID } from "./lib/auth.js";
+import { isTurnConfigured } from "./lib/turn.js";
 
 const dev = process.env.NODE_ENV !== "production";
 const port = parseInt(process.env.PORT || "3009", 10);
@@ -23,9 +25,22 @@ const handle = app.getRequestHandler();
 app.prepare().then(() => {
   startMatchmaking();
 
-  const server = createServer((req, res) => {
-    if (req.url === "/healthz") { res.writeHead(200); res.end("ok"); return; }
-    handle(req, res, parse(req.url, true));
+  const server = createServer(async (req, res) => {
+    if (req.url === "/healthz") {
+      let redisOk = false;
+      try { redisOk = (await redis.ping()) === "PONG"; } catch {}
+      const health = {
+        status: redisOk ? "ok" : "degraded",
+        redis: redisOk,
+        turn: isTurnConfigured(),
+        serviceId: SERVICE_ID,
+        backend: BACKEND_URL,
+      };
+      res.writeHead(redisOk ? 200 : 503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(health));
+      return;
+    }
+    handle(req, res);
   });
 
   attachWebSocket(server);

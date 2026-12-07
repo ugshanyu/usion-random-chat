@@ -111,7 +111,12 @@ async function main() {
   const backendUrl = `http://127.0.0.1:${backend.address().port}`;
 
   // 3) Two instances sharing Redis
-  const env = { ...process.env, REDIS_URL, BACKEND_URL: backendUrl, SERVICE_ID: "random-chat" };
+  const env = {
+    ...process.env,
+    REDIS_URL,
+    BACKEND_URL: backendUrl,
+    SERVICE_ID: "meet-new-people-5332ad3c",
+  };
   for (const [port, id] of [[INST1_PORT, "inst-1"], [INST2_PORT, "inst-2"]]) {
     const p = spawn("node", ["test/instance.mjs"], { env: { ...env, PORT: String(port), INSTANCE_ID: id }, stdio: ["ignore", "inherit", "inherit"] });
     procs.push(p);

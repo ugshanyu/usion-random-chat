@@ -33,6 +33,7 @@ cd "$SCRIPT_DIR"
 
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BACKEND_ENV="$REPO_ROOT/backend/.env"
+REGISTRY_SERVICE_ID="meet-new-people-5332ad3c"
 
 SKIP_DEPLOY=0
 SKIP_REGISTER=0
@@ -74,8 +75,12 @@ fi
 
 # Confirm Railway project linkage is still random-chat.
 RAILWAY_STATUS="$(railway status 2>&1 || true)"
-if ! grep -q "Project: random-chat" <<<"$RAILWAY_STATUS"; then
+if ! grep -Eq "Project:[[:space:]]+random-chat" <<<"$RAILWAY_STATUS"; then
   die "random-chat is not linked to Railway — run 'railway link' and pick 'random-chat'"
+fi
+
+if ! grep -Eq "^[[:space:]]*random-chat$" <<<"$RAILWAY_STATUS"; then
+  die "Railway service random-chat is not linked"
 fi
 
 [[ -f "$BACKEND_ENV" ]] || die "Missing $BACKEND_ENV — can't resolve prod DATABASE_URL"
@@ -102,6 +107,20 @@ REDACTED_URL="$(sed -E 's|(mongodb(\+srv)?://[^:]+:)[^@]+(@)|\1***\3|' <<<"$DATA
 ok "Railway: $(grep -E 'Project|Service|Environment' <<<"$RAILWAY_STATUS" | tr '\n' ' ')"
 ok "Mongo:   $REDACTED_URL  (db=$DATABASE_NAME)"
 
+if (( ! SKIP_DEPLOY )); then
+  RAILWAY_VARIABLE_KEYS="$(railway variable list --service random-chat --json \
+    | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin).keys()))')"
+  REQUIRED_RAILWAY_VARIABLES=(
+    NEXT_PUBLIC_WS_URL REDIS_URL BACKEND_URL SERVICE_ID TURN_URLS TURN_STATIC_AUTH_SECRET
+  )
+  for key in "${REQUIRED_RAILWAY_VARIABLES[@]}"; do
+    if ! grep -qx "$key" <<<"$RAILWAY_VARIABLE_KEYS"; then
+      die "Railway variable $key is missing for random-chat"
+    fi
+  done
+  ok "Railway runtime variables are configured"
+fi
+
 # Pick a Python interpreter that has `motor` installed. Prefer the backend venv
 # (it definitely has motor). Fall back to system python3.
 PYTHON="python3"
@@ -120,14 +139,16 @@ fi
 
 echo
 if (( UNPUBLISH )); then
-  warn "About to set is_published=FALSE for 'random-chat' in PROD Mongo."
+  warn "About to set is_published=FALSE for '$REGISTRY_SERVICE_ID' in PROD Mongo."
 else
   if (( SKIP_DEPLOY )); then
     warn "About to run register.py against PROD Mongo (no code redeploy)."
+  elif (( SKIP_REGISTER )); then
+    warn "About to redeploy server.js + Next app to Railway prod (no Mongo changes)."
   else
     warn "About to:"
     warn "  1) railway up  → redeploy server.js + Next app to Railway prod"
-    warn "  2) register.py → upsert random-chat in PROD Mongo with is_published=TRUE"
+    warn "  2) register.py → update $REGISTRY_SERVICE_ID in PROD Mongo with is_published=TRUE"
   fi
 fi
 
@@ -163,7 +184,7 @@ fi
 echo
 ok "All done."
 if (( UNPUBLISH )); then
-  echo "  → random-chat is now UNPUBLISHED (hidden from /explore)."
+  echo "  → $REGISTRY_SERVICE_ID is now UNPUBLISHED (hidden from /explore)."
 else
   echo "  → Live at: https://random-chat-production-31c3.up.railway.app"
   echo "  → Visible on the Usion explore tab as 'Meet New People'."
